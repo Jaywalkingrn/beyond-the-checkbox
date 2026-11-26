@@ -4,7 +4,9 @@ from pathlib import Path
 import unittest
 from playwright.sync_api import sync_playwright, expect
 
-ROOT = Path(__file__).resolve().parents[1]
+# Locate index.html even when the tests were uploaded inside an extra folder.
+ROOT = next((p for p in Path(__file__).resolve().parents
+             if (p / "index.html").is_file()), Path(__file__).resolve().parents[1])
 SITE = os.environ.get("SITE_URL")
 HTML = Path(os.environ.get("SITE_HTML", ROOT / "index.html"))
 
@@ -44,6 +46,9 @@ class WebsiteTests(unittest.TestCase):
             expect(button).to_have_attribute("aria-pressed", "true")
             expect(self.page.locator("#answer")).to_contain_text(feedback)
             expect(self.page.locator('[data-answer][aria-pressed="true"]')).to_have_count(1)
+            assert button.get_attribute("aria-pressed") == "true"
+            assert feedback in self.page.locator("#answer").inner_text()
+            assert self.page.locator('[data-answer][aria-pressed="true"]').count() == 1
 
     def test_rough_work_toggle(self):
         button = self.page.locator("#roughBtn")
@@ -51,9 +56,11 @@ class WebsiteTests(unittest.TestCase):
         button.click()
         expect(self.page.locator("#rough")).to_be_visible()
         expect(button).to_have_attribute("aria-expanded", "true")
+        assert self.page.locator("#rough").is_visible()
         button.click()
         expect(self.page.locator("#rough")).to_be_hidden()
         expect(button).to_have_attribute("aria-expanded", "false")
+        assert self.page.locator("#rough").is_hidden()
 
     def test_assignment_progress(self):
         for n in range(4):
@@ -90,6 +97,10 @@ class WebsiteTests(unittest.TestCase):
         expect(self.page.locator("#summaryRev")).to_have_text("No revisions selected")
         expect(self.page.locator("#missing")).to_be_hidden()
         expect(self.page.locator("#revisionFeedback")).to_be_hidden()
+        assert self.page.locator("#pct").inner_text() == "0%"
+        assert self.page.locator('#log li').count() == 0
+        assert all(not self.page.locator(f"#t{n}").is_checked() for n in range(4))
+        assert self.page.locator("#missing").is_hidden()
 
     def test_workspace_live_preview(self):
         self.page.locator("#stage").select_option(label="Revising")
@@ -103,6 +114,55 @@ class WebsiteTests(unittest.TestCase):
         expect(self.page.locator("#pquestion")).to_have_text("Not recorded yet")
         self.page.locator("#example").click()
         expect(self.page.locator("#pquestion")).to_contain_text("derivative")
+
+    def test_edge_case_reset_when_already_empty(self):
+        for _ in range(2):
+            self.page.locator("#reset").click()
+            assert self.page.locator("#pct").inner_text() == "0%"
+            assert self.page.locator("#progress").evaluate("el => el.value") == 0
+            assert self.page.locator("#summaryRev").inner_text() == "No revisions selected"
+            assert self.page.locator("#revisionFeedback").is_hidden()
+
+    def test_edge_case_progress_zero_and_full_boundaries(self):
+        assert self.page.locator("#pct").inner_text() == "0%"
+        for n in range(4):
+            self.page.locator(f"#t{n}").check()
+        assert self.page.locator("#pct").inner_text() == "100%"
+        assert self.page.locator("#progress").evaluate("el => el.value") == 4
+        assert self.page.locator("#reminder").inner_text() == "All assignments marked completed."
+        for n in range(4):
+            self.page.locator(f"#t{n}").uncheck()
+        assert self.page.locator("#pct").inner_text() == "0%"
+        assert self.page.locator("#progress").evaluate("el => el.value") == 0
+        assert self.page.locator("#reminder").inner_text() == "There are incomplete assignments."
+
+    def test_edge_case_undo_last_revision(self):
+        draft = self.page.locator("#draftText")
+        original = draft.inner_text()
+        button = self.page.locator('[data-rev="argument"]')
+        button.click()
+        assert draft.inner_text() != original
+        assert self.page.locator("#pct").inner_text() == "0%"
+        button.click()
+        assert draft.inner_text() == original
+        assert button.get_attribute("aria-pressed") == "false"
+        assert self.page.locator("#log li").count() == 0
+        assert self.page.locator("#revisionFeedback").is_hidden()
+
+    def test_edge_case_empty_and_whitespace_reflection(self):
+        for field in ("question", "next"):
+            for blank in ("", "   ", "\n\t "):
+                self.page.locator(f"#{field}").fill(blank)
+                assert self.page.locator(f"#p{field}").inner_text() == "Not recorded yet"
+                assert self.page.locator(f"#p{field}").evaluate("el => el.classList.contains('blank')")
+
+    def test_edge_case_markup_is_rendered_as_plain_text(self):
+        payload = '<img src=x onerror="window.__testInjected = true">'
+        self.page.locator("#question").fill(payload)
+        preview = self.page.locator("#pquestion")
+        assert preview.inner_text() == payload
+        assert preview.locator("img").count() == 0
+        assert self.page.evaluate("window.__testInjected === undefined")
 
     def test_mobile_and_desktop_layout(self):
         for width in (320, 390, 768, 1440):
